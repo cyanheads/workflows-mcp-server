@@ -12,6 +12,7 @@ import {
   canonicalVersion,
   findWorkflowIssues,
   getWorkflowIndexService,
+  normalizeStep,
   withoutFsPath,
 } from '@/services/workflow-index/workflow-index-service.js';
 
@@ -44,11 +45,7 @@ const StepInputSchema = z
 export const workflowCreate = tool('workflow_create', {
   title: 'Create Workflow',
   description:
-    'Create and durably store a new permanent workflow. ' +
-    'Rejects the write when the same name and version already exist, as a permanent workflow or a temporary draft — bump the version to store a revision alongside the existing one. ' +
-    'Created and last-updated dates are stamped automatically. ' +
-    'Template placeholders like {{input.foo}} in step params are stored verbatim, not resolved. ' +
-    'New workflows appear in workflow_list and are retrievable with workflow_get.',
+    'Create a permanent workflow, stamp the creation and update dates, and make it available through workflow_list and workflow_get. A name and version already held by a permanent workflow or draft conflicts. Bump the version to store a revision. Placeholders such as {{input.foo}} in step params are stored verbatim.',
   annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
 
   input: z.object({
@@ -117,7 +114,7 @@ export const workflowCreate = tool('workflow_create', {
       code: JsonRpcErrorCode.Conflict,
       when: 'This name@version is already indexed, as a permanent workflow or as a temporary draft from workflow_create_temp.',
       recovery:
-        'Change the version field or use a different name; if a temporary draft holds this name and version, delete the draft with workflow_delete and retry.',
+        'Choose a new version or name. Check workflow_list with source: "all" for the key. If a draft holds it, you can use workflow_delete with that exact version and retry after the user confirms deletion.',
     },
     {
       reason: 'write_failed',
@@ -141,15 +138,7 @@ export const workflowCreate = tool('workflow_create', {
       ...(input.tags !== undefined && { tags: input.tags }),
       created_date: today,
       last_updated_date: today,
-      steps: input.steps.map((s) => ({
-        server: s.server,
-        tool: s.tool,
-        ...(s.action !== undefined && { action: s.action }),
-        ...(s.description !== undefined && { description: s.description }),
-        ...(s.name !== undefined && { name: s.name }),
-        ...(s.params !== undefined && { params: s.params }),
-        ...(s.forEach !== undefined && { forEach: s.forEach }),
-      })),
+      steps: input.steps.map(normalizeStep),
     };
 
     // Apply the index's own schema before writing: Zod min(1) passes "   ", and a file the

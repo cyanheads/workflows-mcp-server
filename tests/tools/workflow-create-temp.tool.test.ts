@@ -39,7 +39,7 @@ function fileNameFor(name: string, version: string, nameSlug = slugify(name)): s
 }
 
 const TEMP_NOTICE =
-  'This workflow is a temporary draft — excluded from workflow_list, retrievable with workflow_get, and kept until deleted with workflow_delete.';
+  'Find this draft with workflow_list using source: "temp" and read it with workflow_get. It stays on disk until deleted with workflow_delete.';
 
 type Success = {
   status: string;

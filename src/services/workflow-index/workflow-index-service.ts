@@ -25,7 +25,7 @@ const requiredText = () =>
     message: 'must not be blank or whitespace-only',
   });
 
-const StepSchema = z.object({
+const StepFields = z.object({
   server: requiredText(),
   tool: requiredText(),
   action: z.string().optional(),
@@ -34,6 +34,19 @@ const StepSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   forEach: z.string().optional(),
 });
+
+/** Drop blank optional metadata without trimming nonblank text or inspecting params. */
+export function normalizeStep(step: z.input<typeof StepFields>) {
+  return {
+    server: step.server,
+    tool: step.tool,
+    ...(step.name?.trim() && { name: step.name }),
+    ...(step.action?.trim() && { action: step.action }),
+    ...(step.description?.trim() && { description: step.description }),
+    ...(step.forEach?.trim() && { forEach: step.forEach }),
+    ...(step.params !== undefined && { params: step.params }),
+  };
+}
 
 function normalizeTags(tags: string[]): string[] {
   return tags.map((tag) => tag.trim()).filter((tag) => tag !== '');
@@ -48,7 +61,7 @@ function normalizeWorkflowTags<W extends ParsedWorkflow>(
 }
 
 const WorkflowSchema = z.object({
-  name: requiredText(),
+  name: requiredText().trim(),
   // Full semver validation, not a start-anchored regex — a suffix like "1.0.0junk" must
   // fail here so it is skipped at index build and never reaches semver.rcompare. The parsed
   // value is the canonical spelling, so a file authored as "v1.0.0" indexes as name@1.0.0 —
@@ -63,7 +76,7 @@ const WorkflowSchema = z.object({
   }),
   description: requiredText(),
   author: requiredText(),
-  category: requiredText().optional(),
+  category: requiredText().trim().optional(),
   tags: z
     .array(z.string())
     .nullable()
@@ -78,7 +91,7 @@ const WorkflowSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}/)
     .optional(),
   temporary: z.boolean().optional(),
-  steps: z.array(StepSchema).min(1),
+  steps: z.array(StepFields.transform(normalizeStep)).min(1),
 });
 
 /** Render schema issues as `path: message` pairs, e.g. `steps.1.tool: must not be blank…`. */
@@ -295,7 +308,6 @@ function logWarn(msg: string): void {
 
 export class WorkflowIndexService {
   private _index: WorkflowIndex = new Map();
-  private _ready = false;
   private _watcherController: AbortController | undefined;
   private _debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private _shutdown = false;
@@ -321,10 +333,6 @@ export class WorkflowIndexService {
 
   // --- Public API ---
 
-  get ready(): boolean {
-    return this._ready;
-  }
-
   /** The current in-memory index. */
   get index(): WorkflowIndex {
     return this._index;
@@ -335,9 +343,10 @@ export class WorkflowIndexService {
     try {
       await fs.mkdir(this.workflowsDir, { recursive: true });
     } catch (cause) {
+      const code = errnoCode(cause);
       throw configurationError(
-        `Cannot create the WORKFLOWS_DIR directory "${this.workflowsDir}". Set WORKFLOWS_DIR to an existing workflows directory or a path its parent allows the server to create.`,
-        undefined,
+        `Cannot create the WORKFLOWS_DIR directory "${this.workflowsDir}"${code ? ` (${code})` : ''}. Set WORKFLOWS_DIR to an existing workflows directory or a path its parent allows the server to create.`,
+        { workflowsDir: this.workflowsDir, ...(code && { code }) },
         { cause },
       );
     }
@@ -386,6 +395,14 @@ export class WorkflowIndexService {
     return matches[0];
   }
 
+  /** After a lookup miss, list alternatives only for a pinned version of a known name. */
+  missingVersionMessage(name: string, version: string | undefined): string | undefined {
+    if (!version) return;
+    const versions = this.findByName(name).map((entry) => entry.workflow.version);
+    if (versions.length === 0) return;
+    return `Workflow "${name}" does not have version "${version}". Available: ${versions.sort(semver.compare).join(', ')}`;
+  }
+
   // --- Delete confirmations ---
 
   /**
@@ -396,8 +413,8 @@ export class WorkflowIndexService {
    * already redeemed, let expire ({@link DELETE_CONFIRMATION_TTL_MS}), or issued to another caller
    * cannot be presented. The store holds delete confirmations only, so the record carries no
    * operation field to keep another tool's id out. Runs in the mutation queue so the hash is of the
-   * file the index resolved at that moment. Throws a tagged `not_found` error when nothing matches
-   * or the indexed file is already gone.
+   * file the index resolved at that moment. Both rounds distinguish a missing version of a
+   * known workflow from an unknown name or a missing indexed file.
    */
   async requestDeleteConfirmation(
     name: string,
@@ -580,9 +597,9 @@ export class WorkflowIndexService {
    * the file is unlinked only when that resolution is still `confirmed` — the same key, source,
    * and file the user confirmed, with the same bytes. Running the check there means no write can
    * swap the target between the check and the unlink. Only an already-indexed file is ever
-   * removed, never a caller-supplied path. Throws a tagged error (`_reason`) for the two domain
-   * failures: `not_found` (nothing matches the name, or the name/version pair, or the indexed file
-   * is gone) and `target_changed` (the name now resolves to a different version, source, or file
+   * removed, never a caller-supplied path. Tagged errors distinguish `version_not_found`
+   * (a missing pin with other versions available), `not_found` (unknown name or missing file)
+   * and `target_changed` (the name now resolves to a different version, source, or file
    * than `confirmed`, or that file's content changed). Filesystem errors from the unlink propagate
    * raw for the caller to classify. A category directory the delete empties is removed
    * ({@link removeEmptiedCategoryDir}); `temp/` never is.
@@ -641,13 +658,15 @@ export class WorkflowIndexService {
     }
   }
 
-  /** {@link findWorkflow} plus the entry's {@link WorkflowTarget}; throws tagged `not_found`. */
+  /** Resolve again on confirmation so a missing pin never falls back to another version. */
   private resolveEntry(
     name: string,
     version: string | undefined,
   ): { entry: WorkflowEntry; target: WorkflowTarget } {
     const entry = this.findWorkflow(name, version);
     if (!entry) {
+      const message = this.missingVersionMessage(name, version);
+      if (message) throw taggedError(message, 'version_not_found');
       throw taggedError(
         `No indexed workflow "${name}${version ? `@${version}` : ''}"`,
         'not_found',
@@ -715,7 +734,6 @@ export class WorkflowIndexService {
     }
 
     this._index = newIndex;
-    this._ready = true;
     logInfo(`Workflow index rebuilt (${newIndex.size} entries)`);
 
     // Write snapshot asynchronously — don't await

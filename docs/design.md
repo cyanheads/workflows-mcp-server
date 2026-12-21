@@ -6,10 +6,10 @@
 
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
-| `workflow_list` | List workflows from the index. Filters by keyword, category, tags (AND match), each trimmed of surrounding whitespace, and optionally surfaces the unique `<server>/<tool>` pairs used across each matching workflow's steps. Sorted by name, then semver precedence descending. Temporary workflows are excluded. | `query?`, `category?`, `tags?`, `includeTools?` | `readOnlyHint: true`, `openWorldHint: false` |
+| `workflow_list` | List permanent workflows by default, drafts with `source: "temp"`, or both with `"all"`. Each row identifies the indexed source. Combine trimmed keyword, category (permanent only) and tag filters with AND. Optionally return the unique `<server>/<tool>` pairs for each match. Sort by name, then descending semver. | `source?`, `query?`, `category?`, `tags?`, `includeTools?` | `readOnlyHint: true`, `openWorldHint: false` |
 | `workflow_get` | Retrieve a complete workflow definition by name plus the current global instructions text. When `version` is omitted, returns the highest semver match. A non-semver `version` is rejected as invalid arguments; a tolerated spelling is canonicalized before lookup. `name` is trimmed before lookup; a blank one is rejected as invalid arguments. | `name`, `version?` | `readOnlyHint: true`, `openWorldHint: false` |
 | `workflow_create` | Write a new permanent workflow YAML to `categories/<slugified-category>/`. Rejects if `name@version` is already indexed, as a permanent workflow or a temporary draft. Stores the canonical semver `version`; rejects whitespace-only required text. Server stamps `created_date` and `last_updated_date`. Rebuilds the index and snapshot after write. | `name`, `version`, `description`, `author`, `category`, `steps[]`, `tags?` | `idempotentHint: false` |
-| `workflow_create_temp` | Write a temporary workflow to `temp/`. Sets `temporary: true`. Overwrites an existing draft of the same `name@version` in place and reports `status: "overwritten"` (keeping the draft's `created_date`), else `"created"`; rejects a key a permanent workflow holds. Stamps dates. Excluded from `workflow_list` results but accessible via `workflow_get`; the temporary notice rides in the `enrichment` `notice` field. Drafts persist until `workflow_delete` removes them; nothing expires them. | Same as `workflow_create` minus `category` | `idempotentHint: false` |
+| `workflow_create_temp` | Write a draft to `temp/` with `temporary: true`. Replacing the same draft keeps `created_date` and reports `status: "overwritten"`. A new draft reports `"created"`. A permanent key conflicts. The `notice` explains how to list drafts, retrieve one and delete it. Drafts never expire. | Same as `workflow_create` minus `category` | `idempotentHint: false` |
 | `workflow_delete` | Delete a permanent workflow or a temporary draft by name and optional version; omitting version selects the highest across both sources. Same `name` trimming and `version` validation and canonicalization as `workflow_get`. The first call records a confirmation server-side (target plus a SHA-256 of the file bytes) and returns an `input_required` prompt (`ctx.requestInput` with an `inputRequired.elicit` form, `{ confirm: boolean }`) naming the resolved `name@version`, its source, and its path relative to `WORKFLOWS_DIR`; `requestState` carries only the record's random id. The re-entered call redeems the id first (single use, 600 s), then unlinks only on an accepted `confirm: true` whose record still matches a fresh resolution and hash. Output carries `source`; an `enrichment` `notice` names the file now indexed under the key when another file declares it. Removes a `categories/<slug>/` directory the delete empties; never `temp/`. | `name`, `version?` | `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false` |
 
 ### Resources
@@ -37,7 +37,7 @@ There is no external API. The data source is the local filesystem (`workflows-ya
 - Writes and deletes run one at a time in-process: each check → write → rebuild sequence completes before the next begins
 - Semver-aware lookup: when `version` is omitted on `workflow_get`, return the highest semver match
 - One version identity: the canonical `semver.valid()` string. Create tools persist it (written YAML, index key, returned `key`), the loader canonicalizes each parsed `version`, and `workflow_get`/`workflow_delete` canonicalize their input before lookup
-- Required text fields (`name`, `description`, `author`, `category`, step `server`/`tool`) must carry non-whitespace content, enforced by the same `WorkflowSchema` at load time and before either create tool writes
+- Required text fields (`name`, `description`, `author`, `category` when present, step `server`/`tool`) must contain non-whitespace text. Loading trims names and categories without rewriting files. Both writers and the loader omit blank optional step text (`name`, `action`, `description`, `forEach`) while preserving nonblank values and nested `params`. A step heading uses the first available name, action or tool.
 - Filesystem watcher detects add/change/remove and rebuilds the index; debounce rapid changes. Note: when `workflow_create` writes a file, the watcher will also fire and trigger a redundant rebuild — this is acceptable (the rebuild is idempotent and debounced); no special gating is needed.
 - Index snapshot written to `workflows-yaml/_index.json` on every rebuild; runtime ignores this file during (re)builds
 - `global_instructions.md` content returned in every `workflow_get` response as its own `globalInstructions` field
@@ -64,7 +64,7 @@ No `StorageService` (framework KV). See Decisions Log.
 
 | Env Var | Required | Default | Description |
 |:--------|:---------|:--------|:------------|
-| `WORKFLOWS_DIR` | No | `./workflows-yaml` | Absolute or relative path to the workflows root directory. Resolved relative to CWD at startup. |
+| `WORKFLOWS_DIR` | No | `./workflows-yaml` | Resolved relative to the working directory at startup. Failure to create the root stops startup and reports its resolved path and the filesystem code when known. |
 | `GLOBAL_INSTRUCTIONS_PATH` | No | `${WORKFLOWS_DIR}/global_instructions.md` | Path to the global instructions markdown file. If missing, `globalInstructions` in `workflow_get` response is `null` and the tool notes its absence. |
 | `WATCHER_DEBOUNCE_MS` | No | `500` | Milliseconds to debounce filesystem change events before rebuilding the index. |
 
@@ -94,11 +94,11 @@ The `WorkflowSchema` is the Zod shape the index service validates every loaded Y
 
 ```
 WorkflowSchema = z.object({
-  name:              requiredText()                         // z.string().refine(v => v.trim().length > 0)
+  name:              requiredText()                         // trimmed before indexing
   version:           z.string().transform(v => semver.valid(v))   // non-semver fails; parsed value is canonical
   description:       requiredText()
   author:            requiredText()
-  category:          requiredText().optional()              // required for permanent workflows, absent for temp
+  category:          requiredText().optional()              // trimmed when present
   tags:              z.array(z.string()).nullable().optional().transform(v => v ?? undefined)
   created_date:      z.string().regex(/^\d{4}-\d{2}-\d{2}/).optional()
   last_updated_date: z.string().regex(/^\d{4}-\d{2}-\d{2}/).optional()
@@ -119,7 +119,7 @@ StepSchema = z.object({
 
 **Validation stance: lenient (skip + log).** Invalid files are logged at `warning` level with the file path and parse error summary. They are excluded from the index. The index build continues; invalid files never crash the server. No `errors` field on index entries — a workflow either indexed successfully or it didn't.
 
-**Note on `category` for temp workflows.** The `WorkflowSchema.category` field is optional (see above). At index time, the service must enforce the permanent/temp distinction at the application level: permanent workflows written by `workflow_create` must always include a category (the tool validates this before calling the service), while temp workflows written by `workflow_create_temp` omit it. This means a permanent workflow file that is missing a `category` will still pass schema validation — it will load, but `category` will be undefined. The index builder should emit a warning when a non-temp file is missing a `category`.
+**Source and category.** The containing directory determines `isTemp`, regardless of `temporary` or `category` in YAML. `workflow_create` requires a category and `workflow_create_temp` omits it. A permanent file without a category loads with a warning. A nonblank category filter always excludes drafts, even hand-authored ones with a category.
 
 ### Index shape
 
@@ -184,17 +184,14 @@ A category that slugifies to empty (`"!!!"`) or to more than 255 characters — 
 
 ### `workflow_list`
 
-| Reason | Code | When | Recovery |
-|:-------|:-----|:-----|:---------|
-| `index_unavailable` | `ServiceUnavailable` | Index has not been built yet (watcher not started or initial build failed) | Retry after the server has finished initializing its workflow index. |
+Startup awaits the initial index build before accepting calls. An empty list is a success with a notice identifying the selected source and any filters.
 
 ### `workflow_get`
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
-| `not_found` | `NotFound` | No workflow matches the given `name` (with or without `version`) | Use `workflow_list` to see permanent workflow names (temporary drafts are not listed; use the key `workflow_create_temp` returned), then check the spelling. |
-| `version_not_found` | `NotFound` | Name exists but the specific `version` does not | Omit `version` to get the latest, or use `workflow_list` to see permanent versions (drafts are not listed; use the key `workflow_create_temp` returned). |
-| `index_unavailable` | `ServiceUnavailable` | Index not ready | Retry after the server has finished initializing its workflow index. |
+| `not_found` | `NotFound` | No workflow matches the given `name` | Check the spelling with `workflow_list` and `source: "all"`. |
+| `version_not_found` | `NotFound` | Name exists but the specified version does not | Choose one of the available versions across both sources or omit `version` for the latest. |
 
 ### `workflow_create`
 
@@ -218,12 +215,12 @@ Schema-invalid tool arguments return `InvalidParams` (`data.reason: invalid_argu
 
 | Reason | Code | When | Recovery |
 |:-------|:-----|:-----|:---------|
-| `not_found` | `NotFound` | No permanent workflow or draft matches the name and optional version, or its indexed file is already gone — on the first call, or on the confirming call when the target was removed in between | Use `workflow_list` to see permanent names and versions (drafts are not listed; use the key `workflow_create_temp` returned). |
+| `not_found` | `NotFound` | Unknown name or missing file for an indexed entry, on either round | Check `workflow_list` with `source: "all"` and confirm the file still exists. |
+| `version_not_found` | `NotFound` | On either round, a pinned version is absent while other versions of that name exist | Check the versions listed in ascending semver order or use `workflow_list` with `source: "all"`. A new selection needs a fresh confirmation. |
 | `cancelled` | `InvalidRequest` (logged at `notice`) | The user answered `confirm: false`, declined, or cancelled the prompt; an accepted answer that is not `{ confirm: boolean }` counts the same | Nothing was deleted; don't re-ask unless the user asks again. |
 | `confirmation_invalid` | `InvalidRequest` | The accepted answer carries no confirmation id the server issued and has not yet redeemed: missing, unknown, already used, or older than 600 s | Nothing was deleted; call again with only `name` and `version` so the user is asked. |
 | `target_changed` | `Conflict` | On the confirming call the input resolves to a different `name@version`, source, or file than the prompt named, or the file's bytes no longer match the hash taken when the prompt was issued. When only the file moved, the message names both relative paths; when only the content changed, it says so | Nothing was deleted; call again so the user confirms the current target, or pin `version`. |
 | `delete_failed` | `InternalError` | Reading the file for the prompt, or deleting it, fails; the message keeps the error code and description and drops the path | Check that the file is readable and the workflows directory is writable. |
-| `index_unavailable` | `ServiceUnavailable` | Index is not ready | Retry after initialization. |
 
 A client that cannot answer the prompt is refused by the framework (`client_capability_missing`) or, on the 2026-07-28 revision, by the SDK (`-32021`); nothing is deleted.
 
@@ -243,7 +240,7 @@ A client that cannot answer the prompt is refused by the framework (`client_capa
 | **Key still resolving after a delete** | Deletion succeeds, and an `enrichment` `notice` names the file now indexed under the key, relative to `WORKFLOWS_DIR` | Hand-authored files can share a `name@version`; the index holds one and the rest wait behind it. The user confirmed one file, so only that file goes, but the caller must learn that `workflow_get` now returns a different copy rather than nothing. |
 | **Session mode** | `createApp({ sessionMode: { require: 'stateful' } })`; the Dockerfile and `.env.example` set `stateful` | A 2025-era HTTP client answers the confirmation round only over a live session. Under stateless serving the elicitation is refused, so no such client could ever delete; `require` turns that into a startup `ConfigurationError`. Stdio and 2026-07-28 clients work in either mode. |
 | **Temporary drafts** | Persist until deleted with `workflow_delete`; no TTL, expiry, or cleanup sweep | There is no session to scope a draft to over stdio or on the 2026-07-28 revision, and over HTTP the session mode is a deployment setting. A timer that deletes files from a user-owned directory is worse than an explicit delete. |
-| **`workflow_list_categories`** | Dropped | `workflow_list` without filters already returns all workflows; category names are discoverable from the `category` field in results. A dedicated tool adds surface without adding capability. |
+| **`workflow_list_categories`** | Dropped | The default `workflow_list` already shows the categories of all indexed permanent workflows. |
 | **`workflow_get_global_instructions`** | Dropped | Global instructions are always returned with `workflow_get`. Exposing them separately is a minor convenience that doesn't earn a slot. If an agent needs instructions without a workflow, it calls `workflow_get` on any workflow — or reads the file directly. |
 | **Version identity** | The canonical `semver.valid()` string, applied on every write, load, and lookup | Index keys are `name@version`, so a spelling stored verbatim (`v1.0.0`) was unreachable by its canonical form. Canonicalizing everywhere makes one spelling per version; build metadata is dropped, which matches `semver.rcompare` already ignoring it for ordering. Input schemas stay JSON-Schema-serializable, so tools validate with `.refine` and canonicalize in the handler. |
 | **Filenames** | Readable slugs plus an 8-hex SHA-256 prefix of the stored key | Lossy slugs alone mapped distinct keys to one path: a permanent create misreported `already_exists`, a temp write replaced another key's draft, and non-Latin names had no slug to store. The hash carries identity, so the slug is readability only; old-named files need no migration because identity comes from content. |
@@ -252,7 +249,7 @@ A client that cannot answer the prompt is refused by the framework (`client_capa
 | **Write serialization** | In-process promise queue around each check → write → rebuild, and around index rebuilds | Two creates of one key into different categories both passed the index check before either rebuild ran. One process serves one directory, so an in-process queue closes the gap; lookups stay lock-free. |
 | **Emptied category directories** | Removed by `workflow_delete` with non-recursive `rmdir`, direct children of `categories/` only | `workflow_create` creates category directories implicitly, so the tool that empties one removes it. `rmdir` refuses a non-empty directory atomically; a failure is logged, never fails the delete. |
 | **Blank required text** | Rejected at both edges through the one `WorkflowSchema` | Create tools run the loader's schema over the workflow they are about to write (`invalid_input`), so they never write a file a rebuild would skip. Empty strings still fail the input schema's `min(1)` first. |
-| **Name lookup** | `workflow_get` and `workflow_delete` trim `name` before lookup; a blank `name` fails the input schema | The create tools store the trimmed name, so a lookup of the padded form it was created with must find it. A name that trims to nothing names no workflow, so it is invalid arguments rather than `not_found`. |
+| **Name lookup** | Trim names when loading, creating and looking up workflows. Reject blank names. | A name from a list row must address the same entry on get, create and delete, including keys from hand-authored YAML. |
 | **Slug length bounds** | Name slug at most 200 characters, category slug at most 255, both rejected as `invalid_input` before any filesystem call; `write_failed` messages drop everything from the syscall on | Each is one path component under the 255-byte limit — the name shares its component with the version, hash, and suffix. Unbounded, a long category failed in `mkdir` as `write_failed`, and the scrub that only knew `open '…'` let the absolute path through; cutting from the syscall on also survives a path that contains a quote. |
 | **Validation stance** | Lenient (skip + log invalid files) | The seed data has real inconsistencies: missing `category` fields, YAML comments, step-level `name` fields not in the schema. Strict rejection would leave the server unable to index a substantial fraction of the seed. Lenient indexing with warning logs is safer during v1 — agents see a partial index that's honest about what loaded, rather than a server that refuses to start. |
 | **Index persistence (`_index.json`)** | Keep, at `workflows-yaml/_index.json` | External tools and debug workflows benefit from a JSON snapshot. Cost is trivial (async write on each rebuild). The file is generated content — runtime ignores it when rebuilding. Path stays at the root of the workflows dir; no reason to relocate. |

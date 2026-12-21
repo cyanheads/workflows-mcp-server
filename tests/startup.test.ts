@@ -65,6 +65,8 @@ it('fails startup with a resolved WORKFLOWS_DIR diagnostic before opening stdio'
   expect(child.stdout).toBe('');
   expect(child.stderr).toContain('WORKFLOWS_DIR');
   expect(child.stderr).toContain(workflowsDir);
+  expect(child.stderr).toContain('ENOTDIR');
+  expect(child.stderr).toContain('Set WORKFLOWS_DIR');
 });
 
 it.each(['existing', 'missing'])(

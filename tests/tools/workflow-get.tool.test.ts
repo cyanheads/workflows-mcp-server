@@ -181,15 +181,6 @@ describe('workflowGet', () => {
     });
   });
 
-  it('throws index_unavailable when service is not ready', async () => {
-    Object.defineProperty(svc, '_ready', { value: false, writable: true });
-    const ctx = createMockContext({ errors: workflowGet.errors });
-    const input = workflowGet.input.parse({ name: 'deploy-app' });
-    await expect(workflowGet.handler(input, ctx)).rejects.toMatchObject({
-      data: { reason: 'index_unavailable' },
-    });
-  });
-
   // --- format ---
 
   it.each(['\n', '\r', '\r\n'])(
@@ -400,7 +391,7 @@ describe('workflowGet', () => {
     ['not_found', { name: 'nonexistent-wf' }],
     ['version_not_found', { name: 'deploy-app', version: '99.0.0' }],
   ])(
-    'points %s recovery at the draft key, since workflow_list never shows drafts',
+    'points %s recovery at the list across both sources or the draft key',
     async (reason, input) => {
       const result = await runToolContract(workflowGet, input);
 
@@ -410,7 +401,8 @@ describe('workflowGet', () => {
       };
       expect(error.data.reason).toBe(reason);
       expect(error.data.recovery?.hint).toContain('workflow_list');
-      expect(error.data.recovery?.hint).toContain('temporary drafts are not listed');
+      expect(error.data.recovery?.hint).toContain('source: "all"');
+      expect((result.content[0] as { text: string }).text).toContain('source: "all"');
       expect(error.data.recovery?.hint).toContain('workflow_create_temp');
       expect((result.content[0] as { text: string }).text).toContain('workflow_create_temp');
     },

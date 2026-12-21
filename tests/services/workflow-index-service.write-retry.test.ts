@@ -14,11 +14,29 @@ const realFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+  return { ...actual, mkdir: vi.fn(actual.mkdir), writeFile: vi.fn(actual.writeFile) };
 });
 
 import * as fs from 'node:fs/promises';
 import { WorkflowIndexService } from '@/services/workflow-index/workflow-index-service.js';
+
+it('omits an unavailable filesystem code from the startup diagnostic', async () => {
+  const dir = await realFs.mkdtemp(path.join(os.tmpdir(), 'wf-startup-test-'));
+  const svc = new WorkflowIndexService(dir, path.join(dir, 'global_instructions.md'), 10);
+  const cause = new Error('mkdir failed');
+  vi.mocked(fs.mkdir).mockRejectedValueOnce(cause);
+  try {
+    const failure = svc.init();
+    await expect(failure).rejects.toMatchObject({
+      message: expect.stringContaining(`"${dir}". Set WORKFLOWS_DIR`),
+      cause,
+    });
+    await expect(failure).rejects.toHaveProperty('data', { workflowsDir: dir });
+  } finally {
+    svc.shutdown();
+    await realFs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe('WorkflowIndexService.writePermanent — category directory removed mid-write (GH #24)', () => {
   let dir: string;

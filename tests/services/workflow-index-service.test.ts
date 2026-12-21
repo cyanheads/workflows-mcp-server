@@ -263,7 +263,6 @@ describe('WorkflowIndexService', () => {
 
     await svc.init();
 
-    expect(svc.ready).toBe(true);
     expect(svc.index.size).toBe(1);
     expect(svc.index.has('test-workflow@1.0.0')).toBe(true);
   });
@@ -295,7 +294,6 @@ describe('WorkflowIndexService', () => {
 
     await svc.init();
 
-    expect(svc.ready).toBe(true);
     expect(svc.index.size).toBe(1);
     expect(svc.index.has('good-wf@1.0.0')).toBe(true);
   });
@@ -350,7 +348,7 @@ describe('WorkflowIndexService', () => {
     const first = path.join(catDir, 'a.yaml');
     const second = path.join(catDir, 'b.yaml');
     await fs.writeFile(first, makeWorkflowYaml({ name: 'Dup Key' }), 'utf-8');
-    await fs.writeFile(second, makeWorkflowYaml({ name: 'Dup Key' }), 'utf-8');
+    await fs.writeFile(second, makeWorkflowYaml({ name: '" Dup Key "' }), 'utf-8');
 
     await svc.init();
 
@@ -482,7 +480,7 @@ describe('WorkflowIndexService', () => {
   // watcher can attach, instead of leaving the server "ready" but silently un-watched. Live
   // watcher event delivery is timing-dependent under parallel FS load, so it's proven in the
   // field-test; here we lock the deterministic startup effects that were broken before the fix.
-  it('creates a missing workflow root, writes the snapshot, and reports ready (GH #11)', async () => {
+  it('creates a missing workflow root and writes the snapshot (GH #11)', async () => {
     const missingRoot = path.join(dir, 'nested', 'missing-root');
     // Precondition: the root does not exist yet.
     await expect(fs.stat(missingRoot)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -497,7 +495,7 @@ describe('WorkflowIndexService', () => {
 
       // Root created and service ready — no ENOENT swallowed at startup.
       expect((await fs.stat(missingRoot)).isDirectory()).toBe(true);
-      expect(missingSvc.ready).toBe(true);
+      expect(missingSvc.index.size).toBe(0);
 
       // Snapshot lands (would ENOENT on <root>/_index.json before the fix — one of the two
       // documented symptoms). The write is async fire-and-forget, so poll for it.
@@ -1000,16 +998,17 @@ describe('WorkflowIndexService', () => {
     expect(take(first.id)).toBeDefined();
   });
 
-  it('throws tagged not_found when asked to confirm a missing name or version', async () => {
+  it('distinguishes a missing version from an unknown name without issuing confirmation', async () => {
     await svc.init();
     await svc.writePermanent(permanentWorkflow({ name: 'Present' }));
 
-    for (const [name, version] of [
-      ['Absent', undefined],
-      ['Present', '9.9.9'],
+    for (const [name, version, reason] of [
+      ['Absent', undefined, 'not_found'],
+      ['Absent', '9.9.9', 'not_found'],
+      ['Present', '9.9.9', 'version_not_found'],
     ] as const) {
       const err = await request(name, version).catch((e: unknown) => e);
-      expect((err as { _reason?: string })._reason).toBe('not_found');
+      expect(err).toMatchObject({ _reason: reason });
     }
     expect(pendingConfirmations().size).toBe(0);
   });
@@ -1608,7 +1607,7 @@ describe('WorkflowIndexService', () => {
     const permanentPath = path.join(catDir, 'pair.yaml');
     const tempPath = path.join(tempDir, 'pair.yaml');
     await fs.writeFile(permanentPath, makeWorkflowYaml({ name: 'Pair' }), 'utf-8');
-    await fs.writeFile(tempPath, makeWorkflowYaml({ name: 'Pair', temporary: true }), 'utf-8');
+    await fs.writeFile(tempPath, makeWorkflowYaml({ name: '" Pair "', temporary: true }), 'utf-8');
 
     await svc.init();
 
@@ -1884,7 +1883,7 @@ describe('initWorkflowIndexService / shutdownWorkflowIndexService', () => {
     await initWorkflowIndexService(dir, path.join(dir, 'global_instructions.md'), 10);
 
     const live = getWorkflowIndexService();
-    expect(live.ready).toBe(true);
+    expect(live.index.size).toBe(0);
     const internals = live as unknown as ServiceInternals;
     expect(internals._watcherController?.signal.aborted).toBe(false);
 
@@ -1904,6 +1903,7 @@ describe('initWorkflowIndexService / shutdownWorkflowIndexService', () => {
       code: JsonRpcErrorCode.ConfigurationError,
       message: expect.stringContaining(root),
       cause: { code: 'ENOTDIR' },
+      data: { workflowsDir: root, code: 'ENOTDIR' },
     });
     expect(() => getWorkflowIndexService()).toThrow(/not initialized/);
   });

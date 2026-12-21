@@ -808,35 +808,84 @@ describe('workflowDelete', () => {
     });
   });
 
-  it('throws not_found when the name exists but the version does not', async () => {
+  it('throws version_not_found when the name exists but the version does not', async () => {
     const ctx = createMockContext({ errors: workflowDelete.errors });
     const input = workflowDelete.input.parse({ name: 'deploy-app', version: '99.0.0' });
     await expect(workflowDelete.handler(input, ctx)).rejects.toMatchObject({
       code: JsonRpcErrorCode.NotFound,
-      data: { reason: 'not_found' },
+      data: { reason: 'version_not_found' },
     });
     // A failed delete leaves the index untouched.
     expect(svc.index.has('deploy-app@1.0.0')).toBe(true);
     expect(svc.index.has('deploy-app@2.0.0')).toBe(true);
   });
 
-  it('throws not_found on the confirming round when the target was removed in between (GH #17)', async () => {
-    const asked = await askToDelete({ name: 'deploy-app', version: '1.0.0' });
-    await fs.unlink(svc.findWorkflow('deploy-app', '1.0.0')?.filePath as string);
-    await rebuildIndex();
+  it.each(['initial', 'confirm'])(
+    'shows both sources in semver order on a missing pin at the %s round',
+    async (round) => {
+      const input = { name: ' deploy-app ', version: 'v1.0.0+test' };
+      const asked = round === 'confirm' ? await askToDelete(input) : undefined;
+      await fs.unlink(svc.findWorkflow('deploy-app', '1.0.0')!.filePath);
+      await svc.writeTemp({
+        name: 'deploy-app',
+        version: '10.0.0',
+        author: 'bot',
+        description: 'draft',
+        steps: [{ server: 's', tool: 't' }],
+      });
+      await svc.writeTemp({
+        name: 'deploy-app',
+        version: '2.0.0-beta',
+        author: 'bot',
+        description: 'draft',
+        steps: [{ server: 's', tool: 't' }],
+      });
+      const result = await runToolContract(workflowDelete, input, {
+        context: asked
+          ? { inputResponses: { confirm: ACCEPT }, requestState: asked.requestState }
+          : {},
+      });
+      const message =
+        'Workflow "deploy-app" does not have version "1.0.0". Available: 2.0.0-beta, 2.0.0, 10.0.0';
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.NotFound,
+          message,
+          data: {
+            reason: 'version_not_found',
+            recovery: { hint: expect.stringContaining('source: "all"') },
+          },
+        },
+      });
+      for (const part of [message, 'source: "all"']) {
+        expect(result.content[0]).toMatchObject({ text: expect.stringContaining(part) });
+      }
+      if (asked) {
+        await expect(answerRound(input, ACCEPT, asked.requestState)).rejects.toMatchObject({
+          data: { reason: 'confirmation_invalid' },
+        });
+      }
+      await rebuildIndex();
+      expect(svc.findByName('deploy-app')).toHaveLength(3);
+    },
+  );
 
-    await expect(
-      answerRound({ name: 'deploy-app', version: '1.0.0' }, ACCEPT, asked.requestState),
-    ).rejects.toMatchObject({ code: JsonRpcErrorCode.NotFound, data: { reason: 'not_found' } });
-  });
-
-  it('throws index_unavailable when the service is not ready', async () => {
-    Object.defineProperty(svc, '_ready', { value: false, writable: true });
-    const ctx = createMockContext({ errors: workflowDelete.errors });
-    const input = workflowDelete.input.parse({ name: 'deploy-app' });
-    await expect(workflowDelete.handler(input, ctx)).rejects.toMatchObject({
-      data: { reason: 'index_unavailable' },
+  it('keeps not_found for an indexed file that disappeared before rebuild', async () => {
+    const input = { name: 'deploy-app', version: '1.0.0' };
+    const asked = await askToDelete(input);
+    svc.shutdown();
+    await fs.unlink(svc.findWorkflow('deploy-app', '1.0.0')!.filePath);
+    await expect(answerRound(input, ACCEPT, asked.requestState)).rejects.toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      data: { reason: 'not_found' },
     });
+    const result = await runToolContract(workflowDelete, input);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        data: { reason: 'not_found', recovery: { hint: expect.stringContaining('source: "all"') } },
+      },
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('source: "all"') });
   });
 
   it('maps a raw filesystem error to delete_failed and strips the file path', async () => {
@@ -933,13 +982,13 @@ describe('workflowDelete', () => {
     },
   );
 
-  it('reports not_found with the canonical version for a tolerated spelling that is absent', async () => {
+  it('reports version_not_found with the canonical version for a tolerated spelling that is absent', async () => {
     const ctx = createMockContext({ errors: workflowDelete.errors });
     const input = workflowDelete.input.parse({ name: 'deploy-app', version: 'v99.0.0' });
     await expect(workflowDelete.handler(input, ctx)).rejects.toMatchObject({
       code: JsonRpcErrorCode.NotFound,
-      data: { reason: 'not_found' },
-      message: 'No indexed workflow "deploy-app@99.0.0"',
+      data: { reason: 'version_not_found' },
+      message: 'Workflow "deploy-app" does not have version "99.0.0". Available: 1.0.0, 2.0.0',
     });
   });
 

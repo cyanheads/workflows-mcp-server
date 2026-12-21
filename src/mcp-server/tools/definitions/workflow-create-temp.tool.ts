@@ -12,6 +12,7 @@ import {
   canonicalVersion,
   findWorkflowIssues,
   getWorkflowIndexService,
+  normalizeStep,
   type TempWriteResult,
   withoutFsPath,
 } from '@/services/workflow-index/workflow-index-service.js';
@@ -45,12 +46,7 @@ const StepInputSchema = z
 export const workflowCreateTemp = tool('workflow_create_temp', {
   title: 'Create Temporary Workflow',
   description:
-    'Create a temporary workflow draft for a one-shot plan, scaffolding, or a draft not yet meant for the permanent library. ' +
-    'Drafts are retrievable with workflow_get but never appear in workflow_list. ' +
-    'A draft stays on disk until it is deleted with workflow_delete — nothing expires it. ' +
-    'Writing a name and version that already has a draft overwrites that draft, keeps its created date, and reports status "overwritten"; ' +
-    'a name and version held by a permanent workflow is rejected. ' +
-    'Created and last-updated dates are stamped automatically.',
+    'Create a temporary workflow for a one-shot plan or a draft. Find it with workflow_list using source: "temp" and read it with workflow_get. It stays on disk until deleted with workflow_delete. Creation and update dates are set automatically. Reusing a draft’s name and version overwrites it, keeps its creation date and reports status "overwritten". A key held by a permanent workflow is rejected.',
   annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
 
   input: z.object({
@@ -107,9 +103,7 @@ export const workflowCreateTemp = tool('workflow_create_temp', {
   enrichment: {
     notice: z
       .string()
-      .describe(
-        'Reminder that the workflow is a temporary draft: excluded from workflow_list, retrievable with workflow_get, kept until deleted with workflow_delete.',
-      ),
+      .describe('How to find, retrieve and delete the draft. Drafts do not expire.'),
   },
 
   errors: [
@@ -149,15 +143,7 @@ export const workflowCreateTemp = tool('workflow_create_temp', {
       created_date: today,
       last_updated_date: today,
       temporary: true,
-      steps: input.steps.map((s) => ({
-        server: s.server,
-        tool: s.tool,
-        ...(s.action !== undefined && { action: s.action }),
-        ...(s.description !== undefined && { description: s.description }),
-        ...(s.name !== undefined && { name: s.name }),
-        ...(s.params !== undefined && { params: s.params }),
-        ...(s.forEach !== undefined && { forEach: s.forEach }),
-      })),
+      steps: input.steps.map(normalizeStep),
     } satisfies ParsedWorkflow;
 
     // Apply the index's own schema before writing: Zod min(1) passes "   ", and a file the
@@ -196,7 +182,7 @@ export const workflowCreateTemp = tool('workflow_create_temp', {
     });
 
     ctx.enrich.notice(
-      'This workflow is a temporary draft — excluded from workflow_list, retrievable with workflow_get, and kept until deleted with workflow_delete.',
+      'Find this draft with workflow_list using source: "temp" and read it with workflow_get. It stays on disk until deleted with workflow_delete.',
     );
     return {
       status: written.status,

@@ -38,7 +38,10 @@ const WorkflowOutputSchema = z.object({
   tags: z.array(z.string()).optional().describe('Tags associated with the workflow.'),
   created_date: z.string().optional().describe('Creation date (YYYY-MM-DD).'),
   last_updated_date: z.string().optional().describe('Last updated date (YYYY-MM-DD).'),
-  temporary: z.boolean().optional().describe('True if this is a temporary workflow.'),
+  temporary: z
+    .boolean()
+    .optional()
+    .describe('Flag in the YAML file. Use source to identify the indexed location.'),
   steps: z
     .array(
       StepOutputSchema.describe(
@@ -51,10 +54,7 @@ const WorkflowOutputSchema = z.object({
 export const workflowGet = tool('workflow_get', {
   title: 'Get Workflow',
   description:
-    'Retrieve a complete workflow definition by name. When version is omitted, returns the highest available version. ' +
-    'Also returns optional global execution guidance to apply when running the workflow, or null when none is configured. ' +
-    'Template placeholders like {{input.foo}} in step params are opaque strings, returned verbatim. ' +
-    'Temporary workflows are accessible here but excluded from workflow_list.',
+    'Retrieve a complete workflow by name. Omitting version selects the highest version across permanent workflows and drafts. Use workflow_list with source: "all" to choose a version. Includes global execution guidance to apply when running the workflow, or null when absent. Step parameters preserve placeholders such as {{input.foo}} verbatim.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   input: z.object({
@@ -96,46 +96,27 @@ export const workflowGet = tool('workflow_get', {
       code: JsonRpcErrorCode.NotFound,
       when: 'No workflow matches the given name.',
       recovery:
-        'Use workflow_list to see permanent workflow names (temporary drafts are not listed; use the key workflow_create_temp returned), then check the spelling and retry.',
+        'Check the exact name with workflow_list using source: "all" or use the name from the key returned by workflow_create_temp.',
     },
     {
       reason: 'version_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'Name exists but the specific version does not.',
       recovery:
-        'Omit version to get the latest, or use workflow_list to see permanent versions (temporary drafts are not listed; use the key workflow_create_temp returned).',
-    },
-    {
-      reason: 'index_unavailable',
-      code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The workflow index has not finished building yet.',
-      recovery: 'Retry after the server has finished initializing its workflow index.',
+        'Choose an available version with workflow_list using source: "all" or use the version from the key returned by workflow_create_temp. Omit version to get the latest across both sources.',
     },
   ],
 
   async handler(input, ctx) {
     const svc = getWorkflowIndexService();
-    if (!svc.ready) {
-      throw ctx.fail('index_unavailable', 'Workflow index is not ready yet');
-    }
 
     const name = input.name.trim();
     const version = input.version ? canonicalVersion(input.version) : undefined;
     const entry = svc.findWorkflow(name, version);
 
     if (!entry) {
-      // Distinguish "name exists, version doesn't" from "name doesn't exist"
-      const nameMatches = svc.findByName(name);
-      if (version && nameMatches.length > 0) {
-        const available = nameMatches
-          .map((e) => e.workflow.version)
-          .sort(semver.compare)
-          .join(', ');
-        throw ctx.fail(
-          'version_not_found',
-          `Workflow "${name}" does not have version "${version}". Available: ${available}`,
-        );
-      }
+      const message = svc.missingVersionMessage(name, version);
+      if (message) throw ctx.fail('version_not_found', message);
       throw ctx.fail('not_found', `No workflow named "${name}" found`);
     }
 

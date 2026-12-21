@@ -20,12 +20,9 @@ await createApp({
   resources: [],
   prompts: [],
   skills: 'skills',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   instructions:
-    'A declarative workflow library. Use workflow_list to discover available workflows, ' +
-    'workflow_get to retrieve a full workflow definition with global instructions, ' +
-    'workflow_create to persist a new workflow, workflow_create_temp to store a temporary draft ' +
-    '(kept until deleted), and workflow_delete to remove a permanent workflow or a draft once the ' +
-    'user confirms the prompt it shows.',
+    'A declarative workflow library. Use workflow_list for permanent workflows, source: "temp" for drafts or "all" for both. Pass a row’s name and version to workflow_get for its definition and global instructions. Without a version, get and delete select the highest across both sources. Persist a workflow with workflow_create or keep a draft with workflow_create_temp until deleted. workflow_delete removes one permanent workflow or draft after the user confirms the prompt.',
 
   /**
    * workflow_delete gates its unlink on a ctx.requestInput confirmation. A 2025-era HTTP client

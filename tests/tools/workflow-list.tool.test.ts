@@ -86,7 +86,7 @@ describe('workflowList', () => {
     await writeWorkflow(dir, 'git', 'git-wrap-up', '1.0.0', 'Git', ['git', 'daily']);
     await writeWorkflow(dir, 'git', 'git-branch', '1.0.0', 'Git', ['git']);
     await writeWorkflow(dir, 'research', 'search-pubmed', '1.0.0', 'Research', ['research']);
-    // Temp workflow — should NOT appear in list
+    // A draft is excluded from the default list.
     const tempDir = path.join(dir, 'temp');
     await fs.mkdir(tempDir, { recursive: true });
     await fs.writeFile(
@@ -155,6 +155,140 @@ describe('workflowList', () => {
     expect(result.workflows.every((w) => w.name !== 'temp-plan')).toBe(true);
   });
 
+  it('keeps the default list restricted to permanent versions even when a newer draft wins lookup', async () => {
+    await svc.writeTemp({
+      name: 'git-wrap-up',
+      version: '2.0.0',
+      description: 'candidate',
+      author: 'bot',
+      steps: [{ server: 's', tool: 't' }],
+    });
+    expect(svc.findWorkflow('git-wrap-up')?.isTemp).toBe(true);
+    const result = await runToolContract(workflowList, { query: 'wrap' });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 1,
+      workflows: [{ name: 'git-wrap-up', version: '1.0.0' }],
+    });
+    expect(renderedHeadings((result.content[0] as { text: string }).text)).toEqual([
+      'git-wrap-up v1.0.0',
+    ]);
+  });
+
+  it('labels the source of every version and applies the same query, tags and tools to both sources', async () => {
+    await svc.writeTemp({
+      name: 'git-wrap-up',
+      version: '2.0.0-beta',
+      description: 'Description for a draft',
+      author: 'bot',
+      tags: [' Daily ', 'GIT'],
+      category: 'Git',
+      temporary: false,
+      steps: [
+        { server: 's', tool: 't' },
+        { server: 's', tool: 't' },
+      ],
+    });
+    const filters = { query: ' description ', tags: [' GIT ', 'daily'], includeTools: true };
+    const result = await runToolContract(workflowList, { ...filters, source: 'all' });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 2,
+      workflows: [
+        { name: 'git-wrap-up', version: '2.0.0-beta', source: 'temp', tools: ['s/t'] },
+        {
+          name: 'git-wrap-up',
+          version: '1.0.0',
+          source: 'permanent',
+          tools: ['test-server/test_tool'],
+        },
+      ],
+    });
+    const text = (result.content[0] as { text: string }).text;
+    expect(renderedHeadings(text)).toEqual(['git-wrap-up v2.0.0-beta', 'git-wrap-up v1.0.0']);
+    expect(text).toMatch(/\*\*Source:\*\* temp[\s\S]*s\/t[\s\S]*\*\*Source:\*\* permanent/);
+    const permanent = await runToolContract(workflowList, { ...filters, source: 'permanent' });
+    expect(permanent).toEqual(await runToolContract(workflowList, filters));
+    expect(permanent.structuredContent).toMatchObject({ workflows: [{ source: 'permanent' }] });
+    const category = await runToolContract(workflowList, {
+      ...filters,
+      source: 'all',
+      category: 'Git',
+    });
+    expect(category.structuredContent).toEqual(permanent.structuredContent);
+    const drafts = await runToolContract(workflowList, {
+      ...filters,
+      source: 'temp',
+      category: ' ',
+    });
+    expect(drafts.structuredContent).toMatchObject({
+      workflows: [{ source: 'temp', version: '2.0.0-beta' }],
+    });
+  });
+
+  it.each(['temp', 'all'] as const)(
+    'echoes %s and filters without claiming the source is empty',
+    async (source) => {
+      const result = await runToolContract(workflowList, {
+        source,
+        query: ' temp ',
+        category: ' Git ',
+        tags: ['a'],
+      });
+      expect(result.structuredContent).toMatchObject({ totalCount: 0, workflows: [] });
+      for (const part of [`source "${source}"`, 'query "temp"', 'category "Git"', 'tags']) {
+        expect(result.structuredContent).toHaveProperty('notice', expect.stringContaining(part));
+        expect(result.content).toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining(part) }),
+        );
+      }
+      expect(result.structuredContent).toHaveProperty(
+        'notice',
+        expect.not.stringContaining('workflow_create_temp'),
+      );
+    },
+  );
+
+  it('distinguishes no indexed drafts from a query excluding an existing draft', async () => {
+    const args = { source: 'temp', query: 'missing' } as const;
+    const filtered = await runToolContract(workflowList, args);
+    expect(filtered.structuredContent).toHaveProperty(
+      'notice',
+      expect.stringContaining('source "temp"'),
+    );
+    expect(filtered.structuredContent).toHaveProperty(
+      'notice',
+      expect.not.stringContaining('workflow_create_temp'),
+    );
+    await fs.unlink(path.join(dir, 'temp', 'temp-plan.yaml'));
+    await reindex(svc);
+    for (const input of [args, { source: 'temp' } as const]) {
+      const empty = await runToolContract(workflowList, input);
+      expect(empty.structuredContent).toHaveProperty(
+        'notice',
+        expect.stringContaining('source "temp"'),
+      );
+      expect(empty.structuredContent).toHaveProperty(
+        'notice',
+        expect.stringContaining('workflow_create_temp'),
+      );
+      expect(empty.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('workflow_create_temp') }),
+      );
+      if ('query' in input)
+        expect(empty.structuredContent).toHaveProperty(
+          'notice',
+          expect.stringContaining('query "missing"'),
+        );
+    }
+  });
+
+  it('rejects an unknown source rather than broadening the list', async () => {
+    const result = await runToolContract<AnyToolDefinition>(workflowList, { source: 'remote' });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_arguments' } },
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('source') });
+  });
+
   it('filters by category (case-insensitive substring)', async () => {
     const ctx = createMockContext({ errors: workflowList.errors });
     const input = workflowList.input.parse({ category: 'git' });
@@ -215,14 +349,6 @@ describe('workflowList', () => {
     const result = await workflowList.handler(input, ctx);
     // Blank category is treated as "no filter" — returns all permanent
     expect(result.totalCount).toBe(3);
-  });
-
-  it('throws index_unavailable when service is not ready', () => {
-    // Mark service as not ready
-    Object.defineProperty(svc, '_ready', { value: false, writable: true });
-    const ctx = createMockContext({ errors: workflowList.errors });
-    const input = workflowList.input.parse({});
-    expect(() => workflowList.handler(input, ctx)).toThrow();
   });
 
   it('returns workflow when tag filter uses an empty tags array (no filter applied)', async () => {
@@ -353,6 +479,7 @@ describe('workflowList', () => {
         workflows: [
           {
             name: `first${lineBreak}second`,
+            source: 'permanent',
             version: '1.0.0',
             author: 'author',
             description: 'description',

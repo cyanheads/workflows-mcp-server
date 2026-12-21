@@ -22,6 +22,17 @@ const ConfirmSchema = z.object({
   confirm: z.boolean().describe('Set to true to delete the workflow named above.'),
 });
 
+function isLookupMiss(
+  error: unknown,
+): error is Error & { _reason: 'not_found' | 'version_not_found' } {
+  return (
+    error instanceof Error &&
+    '_reason' in error &&
+    (error._reason === 'not_found' || error._reason === 'version_not_found')
+  );
+}
+
+/** Ask for consent and recheck the recorded file before removing one workflow. */
 export const workflowDelete = tool('workflow_delete', {
   title: 'Delete Workflow',
   description:
@@ -85,9 +96,16 @@ export const workflowDelete = tool('workflow_delete', {
     {
       reason: 'not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'No permanent workflow or temporary draft matches the given name, or the given name and version.',
+      when: 'No indexed workflow matches the name, or the selected file has disappeared.',
       recovery:
-        'Use workflow_list to see permanent workflow names and versions (temporary drafts are not listed; use the key workflow_create_temp returned), then retry with the exact name and the version to delete.',
+        'Check workflow_list with source: "all" for the exact name and version. If the file disappeared, let the index refresh before retrying.',
+    },
+    {
+      reason: 'version_not_found',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'The requested version is missing but another version of this name exists, either before the prompt or on confirmation.',
+      recovery:
+        'Nothing was deleted. Check the available versions or use workflow_list with source: "all". To delete one, specify its version and ask for fresh confirmation.',
     },
     {
       reason: 'cancelled',
@@ -118,12 +136,6 @@ export const workflowDelete = tool('workflow_delete', {
       recovery:
         'Check that the workflow file is readable and the workflows directory is writable, then retry the deletion.',
     },
-    {
-      reason: 'index_unavailable',
-      code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The workflow index has not finished building yet.',
-      recovery: 'Retry after the server has finished initializing its workflow index.',
-    },
   ],
 
   async handler(input, ctx) {
@@ -139,9 +151,6 @@ export const workflowDelete = tool('workflow_delete', {
      * turns out to be, and a replayed, expired, invented, or other-caller one yields nothing.
      */
     const confirmed = svc.takeDeleteConfirmation(ctx.inputs.state(), caller);
-    if (!svc.ready) {
-      throw ctx.fail('index_unavailable', 'Workflow index is not ready yet');
-    }
 
     const name = input.name.trim();
     const version = input.version ? canonicalVersion(input.version) : undefined;
@@ -153,8 +162,8 @@ export const workflowDelete = tool('workflow_delete', {
       try {
         issued = await svc.requestDeleteConfirmation(name, version, caller);
       } catch (err: unknown) {
-        if (err instanceof Error && (err as { _reason?: string })._reason === 'not_found') {
-          throw ctx.fail('not_found', err.message);
+        if (isLookupMiss(err)) {
+          throw ctx.fail(err._reason, err.message);
         }
         ctx.log.error(
           'Failed to read workflow for confirmation',
@@ -192,11 +201,8 @@ export const workflowDelete = tool('workflow_delete', {
     try {
       deleted = await svc.deleteWorkflow(name, version, confirmed);
     } catch (err: unknown) {
-      const reason = (err as { _reason?: string })._reason;
-      if (err instanceof Error && reason === 'not_found') {
-        throw ctx.fail('not_found', err.message);
-      }
-      if (err instanceof Error && reason === 'target_changed') {
+      if (isLookupMiss(err)) throw ctx.fail(err._reason, err.message);
+      if (err instanceof Error && '_reason' in err && err._reason === 'target_changed') {
         throw ctx.fail('target_changed', `${err.message} — nothing was deleted.`);
       }
       ctx.log.error(

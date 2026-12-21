@@ -345,6 +345,8 @@ describe('workflowCreate', () => {
     expect(error.data.reason).toBe('already_exists');
     expect(error.message).toContain('Standard Deploy@1.0.0');
     expect(error.data.recovery?.hint).toContain('workflow_delete');
+    expect(error.data.recovery?.hint).toContain('source: "all"');
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('source: "all"') });
     expect((result.content[0] as { text: string }).text).toContain('workflow_delete');
 
     await expect(fs.stat(path.join(dir, 'categories'))).rejects.toMatchObject({ code: 'ENOENT' });
