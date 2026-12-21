@@ -35,7 +35,9 @@
 /biome.json
 /tsconfig*.json
 /vitest.config.ts
-/.tsbuildinfo
+/.tsbuildinfo*
+/.vitest/
+/node_modules/.vitest-cache/
 /.DS_Store
 /workflows-yaml/_index.json
 /workflows-yaml/temp/
