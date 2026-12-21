@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.2](changelog/0.5.x/0.5.2.md) — 2026-12-20
+
+List drafts alongside permanent workflows and see available versions when a deletion request names a missing version.
+
 ## [0.5.1](changelog/0.5.x/0.5.1.md) — 2026-11-21
 
 Fail early when the workflow directory cannot be created and normalize whitespace-padded tags.

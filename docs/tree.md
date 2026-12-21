@@ -1,6 +1,6 @@
 # workflows-mcp-server - Directory Structure
 
-Generated on: 2026-11-21 16:52:47
+Generated on: 2026-12-21 04:41:52
 
 ```text
 workflows-mcp-server/
@@ -180,7 +180,8 @@ workflows-mcp-server/
 │   │   ├── workflow-create.tool.test.ts
 │   │   ├── workflow-delete.tool.test.ts
 │   │   ├── workflow-get.tool.test.ts
-│   │   └── workflow-list.tool.test.ts
+│   │   ├── workflow-list.tool.test.ts
+│   │   └── workflow-roundtrip.test.ts
 │   └── startup.test.ts
 ├── workflows-yaml/
 │   ├── categories/
@@ -242,6 +243,7 @@ workflows-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
